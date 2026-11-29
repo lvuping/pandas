@@ -9,9 +9,14 @@ from abc import (
     ABC,
     abstractmethod,
 )
+from collections.abc import (
+    Iterator,
+    Mapping,
+)
 from datetime import (
     date,
     datetime,
+    time,
 )
 from functools import partial
 from typing import (
@@ -28,6 +33,7 @@ import numpy as np
 from pandas._config import using_string_dtype
 
 from pandas._libs import lib
+from pandas._libs.missing import checknull
 from pandas.compat._optional import (
     import_optional_dependency,
 )
@@ -64,8 +70,6 @@ if TYPE_CHECKING:
         Callable,
         Generator,
         Hashable,
-        Iterator,
-        Mapping,
     )
     from contextlib import (
         ExitStack,
@@ -77,8 +81,10 @@ if TYPE_CHECKING:
     )
 
     from pandas._typing import (
+        ArrayLike,
         DtypeArg,
         DtypeBackend,
+        npt,
     )
 
     from pandas import Index
@@ -88,12 +94,14 @@ if TYPE_CHECKING:
 # -- Helper functions
 
 
-def _process_parse_dates_argument(parse_dates):
+def process_parse_dates_argument(parse_dates):
     """Process parse_dates argument for read_sql functions"""
     # handle non-list entries for parse_dates gracefully
     if parse_dates is True or parse_dates is None or parse_dates is False:
         parse_dates = []
 
+    elif isinstance(parse_dates, Iterator):
+        parse_dates = list(parse_dates)
     elif not hasattr(parse_dates, "__iter__"):
         parse_dates = [parse_dates]
     return parse_dates
@@ -150,7 +158,7 @@ def parse_date_columns(data_frame: DataFrame, parse_dates) -> DataFrame:
     Force non-datetime columns to be read as such.
     Supports both string formatted and integer timestamp columns.
     """
-    parse_dates = _process_parse_dates_argument(parse_dates)
+    parse_dates = process_parse_dates_argument(parse_dates)
 
     # we want to coerce datetime64_tz dtypes for now to UTC
     # we could in theory do a 'nice' conversion from a FixedOffset tz
@@ -166,11 +174,25 @@ def parse_date_columns(data_frame: DataFrame, parse_dates) -> DataFrame:
     return data_frame
 
 
+def _is_arrow_date_or_time(values: npt.NDArray[np.object_]) -> bool:
+    # Arrow's date type drops the time from datetimes, and its time type
+    # cannot represent UTC offsets. Only infer lossless columns.
+    valid = (value for value in values if not checknull(value))
+    first = next(valid, None)
+    if isinstance(first, date) and not isinstance(first, datetime):
+        return all(isinstance(v, date) and not isinstance(v, datetime) for v in valid)
+    if isinstance(first, time) and first.tzinfo is None:
+        return all(isinstance(v, time) and v.tzinfo is None for v in valid)
+    return False
+
+
 def _convert_arrays_to_dataframe(
     data,
     columns,
     coerce_float: bool = True,
     dtype_backend: DtypeBackend | lib.NoDefault = lib.no_default,
+    parse_dates=None,
+    dtype: DtypeArg | None = None,
 ) -> DataFrame:
     if data and is_dict_like(data[0]) and not isinstance(data[0], (list, tuple)):
         # DBAPI cursors returning dict rows, e.g. pymysql's DictCursor. Use
@@ -180,25 +202,42 @@ def _convert_arrays_to_dataframe(
         data = [tuple(row.values()) for row in data]
     content = lib.to_object_array_tuples(data)
     idx_len = content.shape[0]
-    arrays = convert_object_array(
-        list(content.T),
-        dtype=None,
-        coerce_float=coerce_float,
-        dtype_backend=dtype_backend,
-    )
     if dtype_backend == "pyarrow":
         pa = import_optional_dependency("pyarrow")
+        parse_dates = process_parse_dates_argument(parse_dates)
+        # Explicit casts and date formats are applied to the original SQL
+        # conversion, which can parse strings that native Arrow types cannot.
+        if dtype is None or isinstance(dtype, Mapping):
+            infer_columns = {
+                col
+                for col in columns
+                if col not in parse_dates and (dtype is None or col not in dtype)
+            }
+        else:
+            infer_columns = set()
 
-        result_arrays = []
-        for arr in arrays:
+    arrays: list[ArrayLike] = []
+    for i, values in enumerate(content.T):
+        if (
+            dtype_backend == "pyarrow"
+            and columns[i] in infer_columns
+            and _is_arrow_date_or_time(values)
+        ):
+            arrays.append(ArrowExtensionArray(pa.array(values, mask=isna(values))))
+            continue
+
+        (arr,) = convert_object_array(
+            [values], dtype=None, coerce_float=coerce_float, dtype_backend=dtype_backend
+        )
+        if dtype_backend == "pyarrow":
             pa_array = pa.array(arr, from_pandas=True)
             if arr.dtype == "string":
                 # TODO: Arrow still infers strings arrays as regular strings instead
                 # of large_string, which is what we preserver everywhere else for
                 # dtype_backend="pyarrow". We may want to reconsider this
                 pa_array = pa_array.cast(pa.string())
-            result_arrays.append(ArrowExtensionArray(pa_array))
-        arrays = result_arrays  # type: ignore[assignment]
+            arr = ArrowExtensionArray(pa_array)
+        arrays.append(arr)
     if arrays:
         return DataFrame._from_arrays(
             arrays, columns=columns, index=range(idx_len), verify_integrity=False
@@ -217,7 +256,9 @@ def wrap_result(
     dtype_backend: DtypeBackend | lib.NoDefault = lib.no_default,
 ) -> DataFrame:
     """Wrap result set of a SQLAlchemy query in a DataFrame."""
-    frame = _convert_arrays_to_dataframe(data, columns, coerce_float, dtype_backend)
+    frame = _convert_arrays_to_dataframe(
+        data, columns, coerce_float, dtype_backend, parse_dates, dtype
+    )
 
     if dtype:
         frame = frame.astype(dtype)
@@ -475,7 +516,7 @@ class SQLTable(PandasObject):
 
                 has_read_data = True
                 self.frame = _convert_arrays_to_dataframe(
-                    data, columns, coerce_float, dtype_backend
+                    data, columns, coerce_float, dtype_backend, parse_dates
                 )
 
                 self._harmonize_columns(
@@ -523,7 +564,7 @@ class SQLTable(PandasObject):
         else:
             data = result.fetchall()
             self.frame = _convert_arrays_to_dataframe(
-                data, column_names, coerce_float, dtype_backend
+                data, column_names, coerce_float, dtype_backend, parse_dates
             )
 
             self._harmonize_columns(
@@ -627,7 +668,7 @@ class SQLTable(PandasObject):
         Datetimes should already be converted to np.datetime64 if supported,
         but here we also force conversion if required.
         """
-        parse_dates = _process_parse_dates_argument(parse_dates)
+        parse_dates = process_parse_dates_argument(parse_dates)
 
         assert self.frame is not None  # caller always sets frame before this
         for sql_col in self.table.columns:
@@ -650,7 +691,7 @@ class SQLTable(PandasObject):
 
                 if (
                     col_type is datetime
-                    or col_type is date
+                    or (col_type is date and df_col.dtype.type is not date)
                     or col_type is DatetimeTZDtype
                 ):
                     # Convert tz-aware Datetime SQL columns to UTC

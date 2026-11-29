@@ -4296,6 +4296,82 @@ def test_roundtripping_datetimes_detect_types(sqlite_builtin_detect_types):
     assert result == pd.Timestamp("2020-12-31 12:00:00.000000")
 
 
+@pytest.mark.parametrize("table_name", [False, True])
+def test_read_sql_arrow_date_time(sqlite_conn, table_name):
+    # GH#56551
+    pytest.importorskip("pyarrow")
+    import sqlalchemy as sa
+
+    sqlite_conn.exec_driver_sql("CREATE TABLE example (d DATE, t TIME)")
+    sqlite_conn.exec_driver_sql(
+        "INSERT INTO example VALUES (NULL, NULL), ('2024-02-29', '01:02:03.456789')"
+    )
+    table = sa.Table("example", sa.MetaData(), autoload_with=sqlite_conn)
+    source = table.name if table_name else sa.select(table)
+    result = pd.read_sql(source, sqlite_conn, dtype_backend="pyarrow")
+    expected = pd.DataFrame(
+        {
+            "d": pd.array([None, date(2024, 2, 29)], dtype="date32[day][pyarrow]"),
+            "t": pd.array([None, time(1, 2, 3, 456789)], dtype="time64[us][pyarrow]"),
+        }
+    )
+    tm.assert_frame_equal(result, expected)
+
+    parsed = pd.read_sql(
+        source, sqlite_conn, parse_dates={"d": "%d/%m/%Y"}, dtype_backend="pyarrow"
+    )
+    assert parsed["d"].isna().all()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [date(2024, 1, 1), datetime(2024, 1, 2, 12)],
+        [time(1, 2), time.fromisoformat("03:04:05-05:00")],
+    ],
+)
+def test_read_sql_arrow_mixed_temporal(
+    sqlite_builtin_detect_types, monkeypatch, values
+):
+    # GH#56551: Arrow dates discard time of day and Arrow times discard UTC offsets.
+    pa = pytest.importorskip("pyarrow")
+    monkeypatch.setitem(sqlite3.converters, "TEMPORAL", lambda val: values[int(val)])
+    conn = sqlite_builtin_detect_types
+    conn.execute("CREATE TABLE example (v TEMPORAL)")
+    conn.execute("INSERT INTO example VALUES (0), (1)")
+    result = read_sql_query("SELECT v FROM example", conn, dtype_backend="pyarrow")
+    expected = pd.DataFrame(
+        {"v": pd.array(list(map(str, values)), pd.ArrowDtype(pa.string()))}
+    )
+    tm.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("dtype", ["timedelta64[ns]", {"t": "timedelta64[ns]"}])
+def test_read_sql_arrow_time_explicit_dtype(sqlite_conn, dtype):
+    # GH#56551
+    pytest.importorskip("pyarrow")
+    import sqlalchemy as sa
+
+    query = sa.select(sa.literal(time(1, 2, 3)).label("t"))
+    result = read_sql_query(query, sqlite_conn, dtype_backend="pyarrow", dtype=dtype)
+    expected = pd.DataFrame({"t": pd.array(["01:02:03"], dtype="timedelta64[ns]")})
+    tm.assert_frame_equal(result, expected)
+
+
+def test_read_sql_arrow_parse_dates_iterator(sqlite_buildin):
+    pytest.importorskip("pyarrow")
+    chunks = read_sql_query(
+        "SELECT '2024-02-29' AS d UNION ALL SELECT '2024-03-01'",
+        sqlite_buildin,
+        dtype_backend="pyarrow",
+        parse_dates=iter(["d"]),
+        chunksize=1,
+    )
+    result = pd.concat(chunks, ignore_index=True)
+    expected = pd.DataFrame({"d": pd.to_datetime(["2024-02-29", "2024-03-01"])})
+    tm.assert_frame_equal(result, expected)
+
+
 @pytest.mark.parametrize(
     "dtype_backend",
     [
