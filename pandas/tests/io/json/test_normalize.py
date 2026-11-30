@@ -544,6 +544,23 @@ class TestJSONNormalize:
         expected = pd.DataFrame({"i": 2}, index=range(1))
         tm.assert_equal(result, expected)
 
+    @pytest.mark.parametrize("as_series", [False, True])
+    def test_null_intermediate_record_path(self, as_series):
+        # GH#53719
+        data = [
+            {"id": "a", "groups": [{"values": [1, 2]}, {"values": [3]}]},
+            {"id": "b", "groups": None},
+            {"id": "c", "groups": [{"values": [4]}]},
+        ]
+        if as_series:
+            data = pd.Series(data, index=[10, 20, 30])
+        result = pd.json_normalize(data, ["groups", "values"], meta="id")
+        expected = pd.DataFrame(
+            {0: [1, 2, 3, 4], "id": ["a", "a", "a", "c"]},
+            index=[10, 10, 10, 30] if as_series else None,
+        )
+        tm.assert_frame_equal(result, expected)
+
     @pytest.mark.parametrize("value", ["false", "true", "{}", "1", '"text"'])
     def test_non_list_record_path_errors(self, value):
         # see gh-30148, GH 26284

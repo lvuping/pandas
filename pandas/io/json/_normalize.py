@@ -631,6 +631,8 @@ def json_normalize(
     def _recursive_extract(data, path, seen_meta, level: int = 0) -> None:
         if isinstance(data, dict):
             data = [data]
+        elif is_scalar(data) and pd.isna(data):
+            return
         if len(path) > 1:
             for obj in data:
                 for val, key, meta_level in zip(
@@ -662,7 +664,15 @@ def json_normalize(
                     meta_vals[key].append(meta_val)
                 records.extend(recs)
 
-    _recursive_extract(data, record_path, {}, level=0)
+    if index is None:
+        _recursive_extract(data, record_path, {}, level=0)
+    else:
+        # A source row can contain several record lists, or none at all.
+        index_lengths = []
+        for obj in data:
+            start = len(records)
+            _recursive_extract(obj, record_path, {}, level=0)
+            index_lengths.append(len(records) - start)
 
     result = DataFrame(records)
 
@@ -690,5 +700,5 @@ def json_normalize(
 
         result[k] = values.repeat(lengths)
     if index is not None:
-        result.index = index.repeat(lengths)
+        result.index = index.repeat(index_lengths)
     return result
