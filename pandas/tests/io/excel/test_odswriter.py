@@ -146,3 +146,37 @@ def test_line_break_round_trip(tmp_excel):
     result = pd.read_excel(tmp_excel)
 
     tm.assert_frame_equal(result, expected)
+
+
+def test_ods_merged_cells(tmp_excel):
+    # GH#49779
+    from odf.opendocument import load
+    from odf.table import (
+        CoveredTableCell,
+        TableCell,
+        TableRow,
+    )
+
+    index = pd.MultiIndex.from_product([["a", "b"], [1, 2]])
+    columns = pd.MultiIndex.from_tuples([("x", 1), ("x", 2), ("y", 1)])
+    frame = pd.DataFrame(0, index=index, columns=columns)
+    frame.to_excel(tmp_excel, startrow=1, startcol=2, merge_cells=True)
+
+    sheet = load(tmp_excel).spreadsheet
+    rows = sheet.getElementsByType(TableRow)
+    cells = {
+        (r, c): cell
+        for r, row in enumerate(rows)
+        for c, cell in enumerate(row.childNodes)
+    }
+    origins = {
+        str(cell): (r, c)
+        for (r, c), cell in cells.items()
+        if cell.qname == TableCell().qname and str(cell) in {"a", "b", "x"}
+    }
+    assert set(origins) == {"a", "b", "x"}
+    for name, (height, width) in {"a": (2, 1), "b": (2, 1), "x": (1, 2)}.items():
+        r, c = origins[name]
+        assert cells[r, c].getAttribute("numberrowsspanned") == str(height)
+        assert cells[r, c].getAttribute("numbercolumnsspanned") == str(width)
+        assert cells[r + height - 1, c + width - 1].qname == CoveredTableCell().qname

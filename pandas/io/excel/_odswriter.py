@@ -16,6 +16,7 @@ from pandas.io.excel._util import (
 )
 
 if TYPE_CHECKING:
+    from odf.element import Element
     from odf.opendocument import OpenDocumentSpreadsheet
 
     from pandas._typing import (
@@ -107,6 +108,7 @@ class ODSWriter(ExcelWriter["OpenDocumentSpreadsheet"]):
             raise ValueError("Autofilter is not supported with odf!")
 
         from odf.table import (
+            CoveredTableCell,
             Table,
             TableCell,
             TableRow,
@@ -131,23 +133,15 @@ class ODSWriter(ExcelWriter["OpenDocumentSpreadsheet"]):
         for _ in range(startrow):
             wks.addElement(TableRow())
 
-        rows: defaultdict[int, TableRow] = defaultdict(TableRow)
-        col_count: defaultdict[int, int] = defaultdict(int)
-
-        for cell in sorted(cells, key=lambda cell: (cell.row, cell.col)):
-            # only add empty cells if the row is still empty
-            if not col_count[cell.row]:
-                for _ in range(startcol):
-                    rows[cell.row].addElement(TableCell())
-
-            # fill with empty cells if needed
-            for _ in range(cell.col - col_count[cell.row]):
-                rows[cell.row].addElement(TableCell())
-                col_count[cell.row] += 1
-
+        rows: defaultdict[int, dict[int, Element]] = defaultdict(dict)
+        for cell in cells:
             pvalue, tc = self._make_table_cell(cell)
-            rows[cell.row].addElement(tc)
-            col_count[cell.row] += 1
+            rows[cell.row][cell.col] = tc
+            if cell.mergestart is not None and cell.mergeend is not None:
+                for r in range(cell.row, cell.mergestart + 1):
+                    for c in range(cell.col, cell.mergeend + 1):
+                        if (r, c) != (cell.row, cell.col):
+                            rows[r][c] = CoveredTableCell()
             if isinstance(pvalue, str) and "\n" in pvalue:
                 # GH#55728: a newline inside the paragraph text is collapsed to
                 # a space by ODF consumers, so each line break is written as a
@@ -161,10 +155,15 @@ class ODSWriter(ExcelWriter["OpenDocumentSpreadsheet"]):
                 p = P(text=pvalue)
             tc.addElement(p)
 
-        # add all rows to the sheet
-        if len(rows) > 0:
-            for row_nr in range(max(rows.keys()) + 1):
-                wks.addElement(rows[row_nr])
+        for row_nr in range(max(rows, default=-1) + 1):
+            row = TableRow()
+            next_col = 0
+            for col, tc in sorted(rows[row_nr].items()):
+                for _ in range(startcol + col - next_col):
+                    row.addElement(TableCell())
+                row.addElement(tc)
+                next_col = startcol + col + 1
+            wks.addElement(row)
 
     def _make_table_cell_attributes(self, cell: ExcelCell) -> dict[str, int | str]:
         """Convert cell attributes to OpenDocument attributes
@@ -184,8 +183,8 @@ class ODSWriter(ExcelWriter["OpenDocumentSpreadsheet"]):
         if style_name is not None:
             attributes["stylename"] = style_name
         if cell.mergestart is not None and cell.mergeend is not None:
-            attributes["numberrowsspanned"] = max(1, cell.mergestart)
-            attributes["numbercolumnsspanned"] = cell.mergeend
+            attributes["numberrowsspanned"] = cell.mergestart - cell.row + 1
+            attributes["numbercolumnsspanned"] = cell.mergeend - cell.col + 1
         return attributes
 
     def _make_table_cell(self, cell: ExcelCell) -> tuple[object, Any]:
