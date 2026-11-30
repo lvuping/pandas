@@ -3371,6 +3371,19 @@ def test_mysql_datetime_types_keep_fractional_seconds(mariadb, sqlite_engine):
     assert "idx TIMESTAMP(6)" in create_sql
 
 
+def test_oracle_float_types(sqlite_engine):
+    # GH#52715
+    from sqlalchemy.dialects import oracle
+    from sqlalchemy.schema import CreateTable
+
+    frame = pd.DataFrame({"f32": pd.Series([1.5], dtype="float32"), "f64": [1.5]})
+    with sql.SQLDatabase(sqlite_engine) as pandas_sql:
+        table = sql.SQLTable("floats", pandas_sql, frame=frame, index=False)
+        create_sql = str(CreateTable(table.table).compile(dialect=oracle.dialect()))
+    assert "f32 BINARY_FLOAT" in create_sql
+    assert "f64 BINARY_DOUBLE" in create_sql
+
+
 @pytest.mark.parametrize("conn", sqlalchemy_connectable)
 def test_mixed_dtype_insert(conn, request):
     # see GH6509

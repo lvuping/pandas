@@ -683,7 +683,10 @@ class SQLTable(PandasObject):
         # Needed for inserting typed data containing NULLs, GH 8778.
         col_type = lib.infer_dtype(col, skipna=True)
 
-        from sqlalchemy.dialects import mysql
+        from sqlalchemy.dialects import (
+            mysql,
+            oracle,
+        )
         from sqlalchemy.types import (
             TIMESTAMP,
             BigInteger,
@@ -725,9 +728,11 @@ class SQLTable(PandasObject):
             return BigInteger
         elif col_type == "floating":
             if col.dtype == "float32":
-                return Float(precision=23)
+                return Float(precision=23).with_variant(oracle.BINARY_FLOAT(), "oracle")
             else:
-                return Float(precision=53)
+                return Float(precision=53).with_variant(
+                    oracle.BINARY_DOUBLE(), "oracle"
+                )
         elif col_type == "integer":
             # GH35076 Map pandas integer to optimal SQLAlchemy integer type
             if col.dtype.name.lower() in ("int8", "uint8", "int16"):
