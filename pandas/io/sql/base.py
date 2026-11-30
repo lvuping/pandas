@@ -750,6 +750,7 @@ class SQLTable(PandasObject):
         return Text
 
     def _get_dtype(self, sqltype):
+        from sqlalchemy.dialects.oracle import NUMBER
         from sqlalchemy.types import (
             TIMESTAMP,
             Boolean,
@@ -763,6 +764,12 @@ class SQLTable(PandasObject):
         if isinstance(sqltype, Float):
             return float
         elif isinstance(sqltype, Integer):
+            # Oracle NUMBER also inherits from Integer. Keep the dtype inferred
+            # from the values when the column can contain fractions.
+            if isinstance(sqltype, NUMBER) and (
+                sqltype.scale is None or sqltype.scale > 0
+            ):
+                return object
             # TODO: Refine integer size.
             return np.dtype("int64")
         elif isinstance(sqltype, TIMESTAMP):

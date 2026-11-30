@@ -2707,6 +2707,30 @@ def test_sqlalchemy_integer_mapping(conn, request, integer, expected):
     assert result == expected
 
 
+def test_read_sql_table_oracle_number(sqlite_conn, monkeypatch):
+    # GH#34988: use Oracle's reflected column type without an Oracle server.
+    from sqlalchemy.dialects.oracle import NUMBER
+
+    monkeypatch.setitem(sqlite_conn.dialect.ischema_names, "NUMBER", NUMBER)
+    sqlite_conn.exec_driver_sql(
+        "CREATE TABLE amounts (fraction NUMBER(7, 6), unspecified NUMBER, "
+        "whole NUMBER(18, 0))"
+    )
+    sqlite_conn.exec_driver_sql(
+        "INSERT INTO amounts VALUES (0.123456, -2.75, 9007199254740993)"
+    )
+
+    result = read_sql_table("amounts", sqlite_conn)
+    expected = pd.DataFrame(
+        {
+            "fraction": [0.123456],
+            "unspecified": [-2.75],
+            "whole": [9007199254740993],
+        }
+    )
+    tm.assert_frame_equal(result, expected)
+
+
 @pytest.mark.parametrize("conn", sqlalchemy_connectable)
 @pytest.mark.parametrize("integer", ["uint64", "UInt64"])
 def test_sqlalchemy_integer_overload_mapping(conn, request, integer):
