@@ -727,12 +727,14 @@ class SQLTable(PandasObject):
             )
             return BigInteger
         elif col_type == "floating":
-            if col.dtype == "float32":
-                return Float(precision=23).with_variant(oracle.BINARY_FLOAT(), "oracle")
-            else:
-                return Float(precision=53).with_variant(
-                    oracle.BINARY_DOUBLE(), "oracle"
-                )
+            precision = 23 if col.dtype == "float32" else 53
+            numpy_type = getattr(col.dtype, "numpy_dtype", col.dtype.type)
+            oracle_type = (
+                oracle.BINARY_FLOAT()
+                if numpy_type == np.float32
+                else oracle.BINARY_DOUBLE()
+            )
+            return Float(precision=precision).with_variant(oracle_type, "oracle")
         elif col_type == "integer":
             # GH35076 Map pandas integer to optimal SQLAlchemy integer type
             if col.dtype.name.lower() in ("int8", "uint8", "int16"):
