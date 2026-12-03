@@ -561,6 +561,19 @@ class TestJSONNormalize:
         )
         tm.assert_frame_equal(result, expected)
 
+    def test_nested_record_path_null_and_scalar(self):
+        # GH#53719
+        data = {"root": [{"groups": None}, {"groups": [{"id": "b", "values": [1]}]}]}
+        path = ["root", "groups", "values"]
+        meta = [["root", "groups", "id"]]
+        expected = pd.DataFrame({0: [1], "root.groups.id": ["b"]})
+        result = pd.json_normalize(data, path, meta=meta)
+        tm.assert_frame_equal(result, expected)
+
+        data["root"][0]["groups"] = 2
+        with pytest.raises(TypeError, match="not iterable"):
+            pd.json_normalize(data, path, meta=meta)
+
     @pytest.mark.parametrize("value", ["false", "true", "{}", "1", '"text"'])
     def test_non_list_record_path_errors(self, value):
         # see gh-30148, GH 26284
